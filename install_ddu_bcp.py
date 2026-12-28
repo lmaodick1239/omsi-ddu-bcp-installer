@@ -188,10 +188,10 @@ class BackupManager:
         return self.backup_dir
 
 
-def run_rollback(backup_dir: Path) -> int:
+def run_rollback(backup_dir: Path, log=print) -> int:
     manifest_path = backup_dir / "backup_manifest.json"
     if not manifest_path.exists():
-        print(f"[ERROR] No backup_manifest.json found in {backup_dir}")
+        log(f"[ERROR] No backup_manifest.json found in {backup_dir}")
         return 1
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     restored = 0
@@ -210,7 +210,7 @@ def run_rollback(backup_dir: Path) -> int:
             ensure_writable(p)
             p.unlink()
             removed += 1
-    print(f"[ROLLBACK] Restored {restored} files, removed {removed} newly created files from {backup_dir}.")
+    log(f"[ROLLBACK] Restored {restored} files, removed {removed} newly created files from {backup_dir}.")
     return 0
 
 
@@ -912,7 +912,7 @@ def validate_installation(bus_dir: Path, active_buses: List[dict], is_b7rle: boo
 # Main Installer Orchestration
 # ---------------------------------------------------------------------------
 
-def main() -> int:
+def main(argv=None, *, log=print, on_backup=None) -> int:
     parser = argparse.ArgumentParser(
         description="Automated installer for DDU_BCP_Remake_V.1 into OMSI 2 / openOMSI vehicles."
     )
@@ -928,10 +928,10 @@ def main() -> int:
     parser.add_argument("--engine-interlock", action="store_true", help="Patch engine_B9TL.osc with DDU login ignition interlock if matched")
     parser.add_argument("--emissive", type=float, default=None, help="Optional emissive RGB value for DDU screen/dest O3Ds (e.g. 1.1)")
     parser.add_argument("--arrow-emissive", type=float, default=None, help="Optional emissive RGB value for DDUn_ann_icon.o3d (e.g. 0.75)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.rollback:
-        return run_rollback(args.rollback)
+        return run_rollback(args.rollback, log)
 
     if not args.mod or not args.bus:
         parser.error("--mod and --bus are required (unless using --rollback)")
@@ -941,30 +941,30 @@ def main() -> int:
     omsi_dir = args.omsi.resolve() if args.omsi else bus_dir.parent.parent
 
     if not (mod_dir / "Vehicle/Model/bcpddu.txt").exists():
-        print(f"[ERROR] {mod_dir} does not look like a DDU_BCP_Remake_V.1 package.")
+        log(f"[ERROR] {mod_dir} does not look like a DDU_BCP_Remake_V.1 package.")
         return 1
     if not bus_dir.is_dir():
-        print(f"[ERROR] Target vehicle folder not found: {bus_dir}")
+        log(f"[ERROR] Target vehicle folder not found: {bus_dir}")
         return 1
 
     mode_tag = "[DRY-RUN] " if args.dry_run else ""
-    print(f"{mode_tag}DDU/BCP Automated Installer")
-    print(f"  Mod : {mod_dir}")
-    print(f"  Bus : {bus_dir}")
-    print(f"  OMSI: {omsi_dir}")
+    log(f"{mode_tag}DDU/BCP Automated Installer")
+    log(f"  Mod : {mod_dir}")
+    log(f"  Bus : {bus_dir}")
+    log(f"  OMSI: {omsi_dir}")
 
     # 1. Discover active .bus files
     active_buses, skipped_buses = discover_active_bus_files(bus_dir, args.bus_files)
     if skipped_buses:
-        print("\nSkipped .bus files:")
+        log("\nSkipped .bus files:")
         for name, reason in skipped_buses:
-            print(f"  - {name}: {reason}")
+            log(f"  - {name}: {reason}")
     if not active_buses:
-        print("[ERROR] No active .bus files found. Use --bus-files to specify explicitly.")
+        log("[ERROR] No active .bus files found. Use --bus-files to specify explicitly.")
         return 1
-    print("\nActive .bus files:")
+    log("\nActive .bus files:")
     for b in active_buses:
-        print(f"  + {b['name']} (model={b['model']}, sound={b['sound']})")
+        log(f"  + {b['name']} (model={b['model']}, sound={b['sound']})")
 
     # Gather unique model cfgs, sound cfgs, main scripts, and declared vars
     model_cfgs: Dict[str, Path] = {}
@@ -993,13 +993,13 @@ def main() -> int:
     ref_old_ddu_o3d: Optional[Path] = None
     ref_old_bcp_o3d: Optional[Path] = None
 
-    print("\nModel CFG analysis:")
+    log("\nModel CFG analysis:")
     for mp in model_cfgs.values():
         mtxt = read_text_cp1252(mp)
         tts = parse_texttextures(mtxt)
         old_ddu, old_bcp, old_btns = detect_old_ddu_bcp_in_model(mtxt, tts)
         model_detections[str(mp)] = (old_ddu, old_bcp, old_btns)
-        print(f"  {mp.name}: TTs={len(tts)}, old_ddu={old_ddu}, old_bcp={old_bcp}, old_buttons={len(old_btns)}")
+        log(f"  {mp.name}: TTs={len(tts)}, old_ddu={old_ddu}, old_bcp={old_bcp}, old_buttons={len(old_btns)}")
         if old_ddu:
             all_replaced_lower.add(old_ddu.lower())
             if ref_old_ddu_o3d is None:
@@ -1011,8 +1011,8 @@ def main() -> int:
         all_replaced_lower.update(x.lower() for x in old_btns)
 
     if ref_old_ddu_o3d is None or ref_old_bcp_o3d is None:
-        print("[ERROR] Could not automatically locate both old DDU and old BCP .o3d meshes in active model cfgs.")
-        print("        Manual 3D placement in Blender/O3D tools is required for buses without an existing DDU/BCP.")
+        log("[ERROR] Could not automatically locate both old DDU and old BCP .o3d meshes in active model cfgs.")
+        log("        Manual 3D placement in Blender/O3D tools is required for buses without an existing DDU/BCP.")
         return 1
 
     # 3. Compute O3D rigid transforms
@@ -1023,7 +1023,7 @@ def main() -> int:
     dst_bcp_c = extract_screen_corners(ref_old_bcp_o3d, ["ddu_mon.tga"])
 
     if not src_ddu_c or not dst_ddu_c or not src_bcp_c or not dst_bcp_c:
-        print("[ERROR] Could not extract 4 UV screen corners from old/new DDU or BCP meshes.")
+        log("[ERROR] Could not extract 4 UV screen corners from old/new DDU or BCP meshes.")
         return 1
 
     R_ddu, sc_ddu, t_ddu, c_ddu, ratio_ddu, err_ddu = compute_rigid_transform(src_ddu_c, dst_ddu_c, args.allow_scale)
@@ -1031,11 +1031,11 @@ def main() -> int:
     ddu_3d = (c_ddu[0], c_ddu[2], c_ddu[1])
     bcp_3d = (c_bcp[0], c_bcp[2], c_bcp[1])
 
-    print("\nO3D Rigid Transform Alignment:")
-    print(f"  DDU ({ref_old_ddu_o3d.name}): scale=({ratio_ddu[0]:.4f}, {ratio_ddu[1]:.4f}), max_err={err_ddu:.3f} mm, [3d]={tuple(round(x,3) for x in ddu_3d)}")
-    print(f"  BCP ({ref_old_bcp_o3d.name}): scale=({ratio_bcp[0]:.4f}, {ratio_bcp[1]:.4f}), max_err={err_bcp:.3f} mm, [3d]={tuple(round(x,3) for x in bcp_3d)}")
+    log("\nO3D Rigid Transform Alignment:")
+    log(f"  DDU ({ref_old_ddu_o3d.name}): scale=({ratio_ddu[0]:.4f}, {ratio_ddu[1]:.4f}), max_err={err_ddu:.3f} mm, [3d]={tuple(round(x,3) for x in ddu_3d)}")
+    log(f"  BCP ({ref_old_bcp_o3d.name}): scale=({ratio_bcp[0]:.4f}, {ratio_bcp[1]:.4f}), max_err={err_bcp:.3f} mm, [3d]={tuple(round(x,3) for x in bcp_3d)}")
     if (err_ddu > 2.0 or err_bcp > 2.0) and not args.allow_scale:
-        print("  [WARN] Alignment residual > 2 mm (old screen size differs). Re-run with --allow-scale if desired.")
+        log("  [WARN] Alignment residual > 2 mm (old screen size differs). Re-run with --allow-scale if desired.")
 
     # 4. Texture collision analysis
     safe_tex, skip_tex, tex_renames = analyze_texture_collisions(
@@ -1044,17 +1044,17 @@ def main() -> int:
         list(model_cfgs.values()),
         all_replaced_lower,
     )
-    print("\nTexture Collision Audit:")
-    print(f"  Safe copy   : {safe_tex}")
-    print(f"  Skipped     : {skip_tex}")
-    print(f"  Auto-renamed: {tex_renames if tex_renames else 'none'}")
+    log("\nTexture Collision Audit:")
+    log(f"  Safe copy   : {safe_tex}")
+    log(f"  Skipped     : {skip_tex}")
+    log(f"  Auto-renamed: {tex_renames if tex_renames else 'none'}")
 
     # 5. Electrical & GPShoilun variable adaptation
     elec_var = "elec_real_main" if "elec_real_main" in all_declared_vars else "elec_busbar_main"
     missing_hoilun = [v for v in REQUIRED_HOILUN_VARS if v.lower() not in all_declared_vars]
-    print("\nScript/Variable Adaptation:")
-    print(f"  Electrical var : {elec_var}")
-    print(f"  Missing hoilun : {missing_hoilun if missing_hoilun else 'none (GPShoilun present)'}")
+    log("\nScript/Variable Adaptation:")
+    log(f"  Electrical var : {elec_var}")
+    log(f"  Missing hoilun : {missing_hoilun if missing_hoilun else 'none (GPShoilun present)'}")
 
     backup = BackupManager(bus_dir, dry_run=args.dry_run)
 
@@ -1136,27 +1136,27 @@ def main() -> int:
             mbytes, mmatls = ddu_mount
             ddu_mount_rel = f"NEWpaymentsystem\\{ref_old_ddu_o3d.stem}_mount.o3d"
             backup.write_bytes(bus_dir / "Model" / ddu_mount_rel.replace("\\", "/"), mbytes)
-            print(f"  Extracted DDU mount -> {ddu_mount_rel} (matls={mmatls})")
+            log(f"  Extracted DDU mount -> {ddu_mount_rel} (matls={mmatls})")
         bcp_mount = extract_mount_o3d_bytes(ref_old_bcp_o3d, DDU_BCP_UNIT_MATLS)
         if bcp_mount:
             mbytes, mmatls = bcp_mount
             bcp_mount_rel = f"NEWpaymentsystem\\{ref_old_bcp_o3d.stem}_mount.o3d"
             backup.write_bytes(bus_dir / "Model" / bcp_mount_rel.replace("\\", "/"), mbytes)
-            print(f"  Extracted BCP mount -> {bcp_mount_rel} (matls={mmatls})")
+            log(f"  Extracted BCP mount -> {bcp_mount_rel} (matls={mmatls})")
 
     # 8. Patch .bus, main scripts, optional engine interlock
     for b in active_buses:
         ch = patch_bus_registration(b["path"], backup)
         if ch:
-            print(f"  {mode_tag}Patched {b['name']}: {ch}")
+            log(f"  {mode_tag}Patched {b['name']}: {ch}")
     for ms in main_scripts.values():
         ch = patch_main_script(ms, backup)
         if ch:
-            print(f"  {mode_tag}Patched {ms.name}: {ch}")
+            log(f"  {mode_tag}Patched {ms.name}: {ch}")
     if args.engine_interlock:
         ep = patch_engine_interlock(bus_dir, active_buses, backup)
         if ep:
-            print(f"  {mode_tag}Patched engine interlock: {ep}")
+            log(f"  {mode_tag}Patched engine interlock: {ep}")
 
     # 9. Patch model_*.cfg
     bcpddu_raw = read_text_cp1252(mod_dir / "Vehicle/Model/bcpddu.txt")
@@ -1165,31 +1165,34 @@ def main() -> int:
         before_tt, after_tt = patch_model_cfg(
             mp, bcpddu_raw, old_ddu, old_bcp, old_btns, ddu_mount_rel, bcp_mount_rel, elec_var, tex_renames, backup
         )
-        print(f"  {mode_tag}Patched {mp.name}: TTs {before_tt} -> {after_tt}")
+        log(f"  {mode_tag}Patched {mp.name}: TTs {before_tt} -> {after_tt}")
 
     # 10. Patch Sound_*.cfg
     part1_raw = read_text_cp1252(mod_dir / "Vehicle/sound_MB/ddu for all bus part1.txt")
     part2_raw = (mod_dir / "Vehicle/sound_MB/ddu for add bus part2 except b7rle.txt").read_text(encoding="utf-8", errors="replace")
     for sp in sound_cfgs.values():
         patch_sound_cfg(sp, part1_raw, part2_raw, ddu_3d, bcp_3d, args.b7rle, backup)
-        print(f"  {mode_tag}Patched {sp.name}")
+        log(f"  {mode_tag}Patched {sp.name}")
 
     bk_path = backup.save_manifest()
     if bk_path:
-        print(f"\nBackup saved to: {bk_path}")
-        print(f"To undo: python3 {Path(__file__).name} --rollback \"{bk_path}\"")
+        log(f"\nBackup saved to: {bk_path}")
+        if on_backup is not None:
+            on_backup(bk_path)
+        else:
+            log(f"To undo: python3 {Path(__file__).name} --rollback \"{bk_path}\"")
 
     # 11. Run static validation (on real runs)
     if not args.dry_run:
         errs = validate_installation(bus_dir, active_buses, args.b7rle)
         if errs:
-            print("\n[VALIDATION FAILED]")
+            log("\n[VALIDATION FAILED]")
             for e in errs:
-                print(f"  - {e}")
+                log(f"  - {e}")
             return 2
-        print("\n[VALIDATION PASSED] All static checks passed with 0 errors!")
+        log("\n[VALIDATION PASSED] All static checks passed with 0 errors!")
     else:
-        print("\n[DRY-RUN COMPLETE] No files were modified.")
+        log("\n[DRY-RUN COMPLETE] No files were modified.")
     return 0
 
 

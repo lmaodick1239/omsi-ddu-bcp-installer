@@ -1,0 +1,1 @@
+The Octopus mark belongs to Octopus Cards Limited. This independent OMSI installer uses the [Octopus Hong Kong logo](https://www.octopus.com.hk/og/images/octopus_share.png) in the header and its [site icon](https://www.octopus.com.hk/common/images/favicon_32.png) in the title bar. The project's MIT license does not cover these marks.

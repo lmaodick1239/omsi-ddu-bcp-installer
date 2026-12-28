@@ -1,0 +1,139 @@
+"""Exercise the desktop UI and real CLI against a disposable, minimal OMSI tree."""
+
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+import time
+import tkinter as tk
+from tkinter import messagebox
+import unittest
+from unittest.mock import patch
+
+from install_ddu_bcp import PACK_TT_NAMES, serialize_o3d
+
+GUI = runpy.run_path(str(Path(__file__).with_name("installer_gui.pyw")))
+
+
+def make_vehicle(root):
+    mod = root / "New mod 模組"
+    vehicle = mod / "Vehicle"
+    bus = root / "Vehicles" / "Test 巴士"
+    for directory in [vehicle / "Model/NEWpaymentsystem", vehicle / "Texture/newddu",
+                      vehicle / "Script", vehicle / "sound_MB", bus / "Model",
+                      bus / "Script", bus / "Sound"]:
+        directory.mkdir(parents=True)
+    (bus / "Test bus.bus").write_text(
+        "[model]\nModel/bus.cfg\n[sound]\nSound/bus.cfg\n[script]\n1\nScript/main.osc\n"
+        "[varnamelist]\n0\n[stringvarnamelist]\n0\n[constfile]\n0\n")
+    (bus / "Script/main.osc").write_text("{init}\n{end}\n{frame}\n{end}\n")
+    (bus / "Sound/bus.cfg").touch()
+    (bus / "Model/bus.cfg").write_text(
+        "[mesh]\nddu.o3d\n[matl]\nddu_mon.tga\n[mesh]\nbcp.o3d\n[matl]\nddu_mon.tga\n")
+    for filename in ("ddu.o3d", "bcp.o3d", "NEWpaymentsystem/DDUn.o3d", "NEWpaymentsystem/BCP_n.o3d"):
+        target = vehicle if "/" in filename else bus
+        material = "dduk_mon.tga" if "DDUn" in filename else "ddu_mon.tga"
+        mesh = serialize_o3d(3, False, b"\x84\x19\x03",
+                             [(u, v, 0, 0, 0, 1, u, v) for u in (0, 1) for v in (0, 1)],
+                             [(0, 1, 2, 0), (1, 2, 3, 0)], [(bytes(44), material)], b"")
+        (target / "Model" / filename).write_bytes(mesh)
+    (vehicle / "Model/bcpddu.txt").write_text(
+        "".join(f"{i}\n[texttexture]\n{name}\n" for i, name in PACK_TT_NAMES.items())
+        + "**********\nBCP\n**********\n[mesh]\nNEWpaymentsystem\\BCP_n.o3d\n"
+        + "".join(f"[useTextTexture]\n{i}\n" for i in PACK_TT_NAMES))
+    for suffix in (".osc", "_varlist.txt", "_constfile.txt", "_stringvarlist.txt"):
+        (vehicle / "Script" / ("ddu_pos" + suffix)).touch()
+    (vehicle / "sound_MB/ddu for all bus part1.txt").write_text(
+        "ev_Stamper\n" * 5 + "bcp_tap_error\nbcp_vol_test\nbcp_tap_login\n")
+    (vehicle / "sound_MB/ddu for add bus part2 except b7rle.txt").write_text(
+        "[sound]\nddu_doot1\nddu_doot2\nddu_doot3\nddu_doot4\n")
+    return mod, bus
+
+
+class InstallerTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.mod, self.bus = make_vehicle(Path(temp.name))
+        try:
+            self.app = GUI["Installer"]()
+        except tk.TclError as exc:
+            if "display" in str(exc):
+                self.skipTest(str(exc))
+            raise
+        self.addCleanup(self.app.destroy)
+        self.app.withdraw()
+        self.app.mod.set(str(self.mod))
+        self.app.bus.set(str(self.bus))
+
+    def wait_for_result(self):
+        deadline = time.monotonic() + 10
+        while self.app.busy and time.monotonic() < deadline:
+            self.app.update()
+            time.sleep(.01)
+        self.assertFalse(self.app.busy)
+        return self.app.log.get("1.0", "end")
+
+    def files(self):
+        return {p: p.read_bytes() for p in self.bus.rglob("*")
+                if p.is_file() and "_ddu_bcp_backup_" not in str(p)}
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_preview_install_restore(self, confirm):
+        before = self.files()
+        self.app.preview()
+        self.assertIn("[DRY-RUN COMPLETE]", self.wait_for_result())
+        self.assertEqual(self.files(), before)
+        self.assertFalse(list(self.bus.glob("_ddu_bcp_backup_*")))
+        confirm.assert_not_called()
+        self.app.preview(install=True)
+        self.assertIn("[VALIDATION PASSED]", self.wait_for_result())
+        self.assertNotEqual(self.files(), before)
+        self.assertTrue((Path(self.app.backup.get()) / "backup_manifest.json").is_file())
+        self.app.switch(True)
+        self.app.rollback()
+        self.assertIn("[ROLLBACK]", self.wait_for_result())
+        self.assertEqual(self.files(), before)
+        self.assertEqual(confirm.call_count, 2)
+
+    @patch.object(messagebox, "askyesno", return_value=False)
+    def test_cancel_install(self, confirm):
+        before = self.files()
+        self.app.preview(install=True)
+        self.assertIn("[DRY-RUN COMPLETE]", self.wait_for_result())
+        confirm.assert_called_once()
+        self.assertEqual(self.files(), before)
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_failed_check_blocks_install(self, confirm):
+        (self.bus / "Model/bus.cfg").write_text("No screens")
+        before = self.files()
+        self.app.preview(install=True)
+        self.assertIn("[ERROR]", self.wait_for_result())
+        confirm.assert_not_called()
+        self.assertEqual(self.files(), before)
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_failed_validation_offers_backup(self, confirm):
+        (self.mod / "Vehicle/sound_MB/ddu for all bus part1.txt").write_text("")
+        self.app.preview(install=True)
+        self.assertIn("[VALIDATION FAILED]", self.wait_for_result())
+        self.assertIn("Validation failed", self.app.status.cget("text"))
+        self.assertTrue(self.app.backup.get())
+
+    def test_options_and_language(self):
+        self.app.options = {"--omsi": str(self.bus.parent.parent), "--allow-scale": True,
+                            "--b7rle": True, "--emissive": "0.75"}
+        self.app.variants = ("Test bus.bus",)
+        self.app.language()
+        args = self.app.install_args()
+        self.assertIn("--allow-scale", args)
+        self.assertEqual(args[args.index("--emissive") + 1], "0.75")
+        self.assertEqual(args[args.index("--bus-files") + 1], "Test bus.bus")
+        self.app.preview()
+        self.assertIn("[DRY-RUN COMPLETE]", self.wait_for_result())
+        self.app.bus.set("")
+        self.assertFalse(self.app.variants)
+
+
+if __name__ == "__main__":
+    unittest.main()

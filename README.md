@@ -13,31 +13,40 @@ Normally, putting the new KMB Octopus machine (**DDU / BCP**) into an OMSI 2 bus
 
 - You do **NOT** need Blender.
 - You do **NOT** need to edit any text files by hand.
-- If you don't like the result, there is a **1-click Undo button** (it saves a backup automatically before touching anything!).
+- The installer backs up the files it tracks. Use **Restore backup** to undo the installation.
 
 ---
 
 ## What you need before starting
 
-1. **Python 3** installed on your computer.
+1. **Windows x64** users can run `OMSI-DDU-BCP-Installer.exe` directly. Only the source version needs Python 3.
    - Windows: Download from https://www.python.org/downloads/ — **IMPORTANT:** tick the box **"Add Python to PATH"** before clicking Install!
-   - Linux / Mac: Already installed.
+   - Linux / Mac: Install Python 3 with Tk support. On Debian and Ubuntu the GUI also needs `python3-tk`.
 2. The unzipped **`DDU_BCP_Remake_V.1`** mod folder.
 3. The **bus folder** inside `OMSI 2\Vehicles\` that you want to upgrade.
    - *(Note: The bus must already have an old KMB Octopus machine on it so the robot knows where to put the new one!)*
 
 ---
 
-## Step-by-Step Guide (Just 3 Steps!)
+## Desktop app
 
-### Step 1: Download this tool
-Click the green **`<> Code`** button at the top of this page → click **Download ZIP** → unzip it anywhere (like your Desktop).
+![Desktop installer with mod and bus folder pickers](docs/installer.png)
 
-### Step 2: Open the command box
+The Windows release includes the app and its dependencies. You still need the extracted mod and your bus. If you downloaded the source using **Code → Download ZIP**, extract it and keep the `assets` folder and both Python files together.
+
+1. On Windows, double-click **`OMSI-DDU-BCP-Installer.exe`**. To run from source, use `python installer_gui.pyw` on Windows or `python3 installer_gui.pyw` on macOS and Linux.
+2. Choose the extracted **Mod folder** and the **Bus folder** inside `OMSI 2\Vehicles`. Open **Advanced settings** for individual `.bus` files, a custom OMSI root, B7RLE sound, mounting brackets, scaling, engine interlock or brightness.
+3. Click **Preview** to check the setup without writing files. Close OMSI, click **Install**, review the target and confirm. Install runs its own check before asking for confirmation.
+
+If validation fails, review the activity log. **Copy log** copies the installer output, including local folder paths. **Restore backup** fills in the backup from this session, or you can choose a trusted `_ddu_bcp_backup_…` folder inside the bus folder. Check the destination before confirming. Restore replaces tracked files and removes files added by that install, so later edits to those files will be lost. Shared `GX7767_DDUDestination` files are outside the backup manifest.
+
+## Command-line alternative
+
+### Open the command box
 - **On Windows:** Open the folder where you unzipped this tool, click the address bar at the top, type `cmd`, and press **Enter**.
 - **On Linux:** Right-click inside the folder → **Open in Terminal**.
 
-### Step 3: Run the magic command!
+### Run the installer
 
 #### First, do a SAFE TEST (changes nothing!)
 Copy this command, replace the two folder paths with your own, and press **Enter**:
@@ -80,7 +89,7 @@ Look at the last lines printed when you installed — it literally gives you the
 python3 install_ddu_bcp.py --rollback "PATH_TO_YOUR_BUS_FOLDER/_ddu_bcp_backup_20261227_123456"
 ```
 
-Run that, and your bus goes **100% back to how it was before**.
+This restores the files recorded in the backup manifest.
 
 ---
 
