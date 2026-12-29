@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from install_ddu_bcp import PACK_TT_NAMES, serialize_o3d
+from install_ddu_bcp import PACK_TT_NAMES, detect_old_ddu_bcp_in_model, parse_texttextures, serialize_o3d
 
 GUI = runpy.run_path(str(Path(__file__).with_name("installer_gui.pyw")))
 
@@ -207,6 +207,21 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("Missing shared display texture", self.wait_for_result())
         self.assertEqual(before, self.files())
         confirm.assert_not_called()
+
+    def test_epay_sharing_bcp_values_not_misdetected_as_bcp(self):
+        cfg = (
+            "0\n[texttexture]\nddu_txt\n"
+            "1\n[texttexture]\nbcp_bigprice\n"
+            "2\n[texttexture]\nbcp_smallprice\n"
+            "[mesh]\ndash_ddu.o3d\n[useTextTexture]\n0\n[matl_freetex]\nddu_mon.tga\nddu_monbg\n"
+            "[mesh]\nepay.o3d\n[useTextTexture]\n1\n[matl_change]\nddu_mon.tga\n0\nelec_real_main\n"
+            "[matl_freetex]\nddu_mon.tga\nepay_monbg\n"
+            "[mesh]\ndash_bcp.o3d\n[useTextTexture]\n1\n[useTextTexture]\n2\n"
+            "[matl_change]\nddu_mon.tga\n0\nelec_real_main\n[matl_freetex]\nddu_mon.tga\nbcp_monbg\n"
+        )
+        old_ddu, old_bcp, _ = detect_old_ddu_bcp_in_model(cfg, parse_texttextures(cfg))
+        self.assertEqual(old_ddu, "dash_ddu.o3d")
+        self.assertEqual(old_bcp, "dash_bcp.o3d")
 
 
 if __name__ == "__main__":

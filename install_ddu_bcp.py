@@ -708,6 +708,7 @@ def detect_old_ddu_bcp_in_model(model_txt: str, tts: List[str]) -> Tuple[Optiona
 
     old_ddu = None
     old_bcp = None
+    old_bcp_fallback = None
     old_buttons: Set[str] = set()
 
     for mname, blk in blocks:
@@ -718,14 +719,26 @@ def detect_old_ddu_bcp_in_model(model_txt: str, tts: List[str]) -> Tuple[Optiona
         freetexs = {x.strip().lower() for x in re.findall(r"(?im)^\[matl_freetex\]\r?\n[^\r\n]+\r?\n([^\r\n]+)", blk)}
         mevents = {x.strip().lower() for x in re.findall(r"(?im)^\[mouseevent\]\r?\n([^\r\n]+)", blk)}
 
-        if "ddu_txt" in used_tts or "ddu_monbg" in freetexs or ("ddu" in low and "ddu_mon.tga" in blk.lower()):
-            if old_ddu is None:
-                old_ddu = mname
-        if "bcp_bigprice" in used_tts or "bcp_monbg" in freetexs or ("bcp" in low and "ddu_mon.tga" in blk.lower()):
-            if old_bcp is None:
-                old_bcp = mname
+        is_epay = (
+            "epay" in low
+            or "alipay" in low
+            or any("epay" in f or "alipay" in f for f in freetexs)
+        )
+        if not is_epay:
+            if "ddu_txt" in used_tts or "ddu_monbg" in freetexs or ("ddu" in low and "ddu_mon.tga" in blk.lower()):
+                if old_ddu is None:
+                    old_ddu = mname
+            if "bcp_monbg" in freetexs or ("bcp" in low and "ddu_mon.tga" in blk.lower()):
+                if old_bcp is None:
+                    old_bcp = mname
+            elif "bcp_bigprice" in used_tts:
+                if old_bcp_fallback is None:
+                    old_bcp_fallback = mname
         if any(me.startswith("ddu_but_") or me == "ddu_login" for me in mevents):
             old_buttons.add(mname)
+
+    if old_bcp is None:
+        old_bcp = old_bcp_fallback
 
     return old_ddu, old_bcp, old_buttons
 
