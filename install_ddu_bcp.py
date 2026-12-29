@@ -7,7 +7,7 @@ Automates:
   2. Automatic timestamped backup & full --rollback support
   3. Read-only permission fixing (NTFS/Windows-extracted packs on Linux)
   4. Texture collision analysis & automatic renaming (O3D + model cfg + osc)
-  5. Fonts & GX7767_DDUDestination installation
+  5. Fonts, GX7767_bcpddu and GX7767_DDUDestination installation
   6. O3D UV-corner rigid transform fitting (DDU & BCP) + normal renormalization
   7. Automatic compound-mesh mount extraction (preserves brackets/handrails)
   8. .bus registration, main script init/frame wiring, elec & hoilun auto-adaptation
@@ -29,6 +29,9 @@ import shutil
 import stat
 import struct
 import sys
+import zipfile
+import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -83,6 +86,8 @@ PACK_TT_NAMES = {
     49: "ddu_routeselectdect3",
 }
 
+TEXTURE_SUFFIXES = (".tga", ".bmp", ".png", ".jpg", ".dds")
+
 
 # ---------------------------------------------------------------------------
 # Filesystem & Case-Insensitive Path Helpers
@@ -122,6 +127,85 @@ def read_text_cp1252(path: Path) -> str:
     return path.read_bytes().decode("cp1252", errors="replace")
 
 
+@contextmanager
+def open_package(source: Path):
+    """Read selected files in place, including ZIPs with a single enclosing folder."""
+    marker = "Vehicle/Model/bcpddu.txt"
+    if source.is_dir():
+        root = source
+        if not (root / marker).is_file():
+            matches = [p for p in root.iterdir() if (p / marker).is_file()]
+            if len(matches) != 1:
+                raise ValueError(f"Select a mod directory containing {marker}.")
+            root = matches[0]
+        yield root
+        return
+    with zipfile.ZipFile(source) as archive:
+        roots = [n[:-len(marker)] for n in archive.namelist()
+                 if n == marker or n.endswith("/" + marker)]
+        if len(roots) != 1:
+            raise ValueError(f"Expected one {marker} in the mod ZIP.")
+        # Detect corrupt assets before any writes. Skip authoring resources.
+        prefixes = tuple(roots[0] + part + "/" for part in
+                         ("Vehicle", "Fonts", "GX7767Electronics", "GX7767_DDUDestination"))
+        for entry in archive.infolist():
+            if entry.filename.startswith(prefixes) and not entry.is_dir():
+                with archive.open(entry) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+        yield zipfile.Path(archive, roots[0])
+
+
+def package_files(directory, suffixes=()):
+    """Only direct, portable filenames may become output paths."""
+    if not directory.exists():
+        return []
+    files = []
+    for item in directory.iterdir():
+        if not item.is_file() or (suffixes and not item.name.lower().endswith(suffixes)):
+            continue
+        if (item.name in (".", "..") or "/" in item.name or "\\" in item.name
+                or ":" in item.name or item.name.endswith((" ", ".")) or Path(item.name).is_reserved()):
+            raise ValueError(f"Invalid package filename: {item.name}")
+        files.append(item)
+    return sorted(files, key=lambda item: item.name)
+
+
+def shared_textures(mod, bus_dir, model, script, log):
+    """Plan shared files at the paths referenced from the bus Texture and Script folders."""
+    gx = mod / "GX7767Electronics"
+    target = bus_dir.parent / "GX7767Electronics"
+    screens = "GX7767_bcpddu"
+    destinations = "GX7767_DDUDestination"
+    images = package_files(gx / screens, (".bmp", ".tga", ".png"))
+    available = {p.name.lower(): p for p in images}
+    plan = [(p, target / screens / p.name) for p in images]
+    # Some menu screens ship only as *_en.tga. Preserve the script's runtime
+    # language switching by providing the base name too, without changing the OSC.
+    refs = re.findall(r'(?i)GX7767Electronics[\\/]GX7767_bcpddu[\\/]([^\\/"\s:]+\.(?:tga|bmp|png))',
+                      model + "\n" + script)
+    for name in sorted(set(refs)):
+        dst = target / screens / name
+        if name.lower() in available or dst.is_file():
+            continue
+        alt = available.get((dst.stem + "_en" + dst.suffix).lower())
+        if not alt:
+            raise ValueError(f"Missing shared display texture: {screens}/{name}")
+        log(f"  Using {alt.name} for missing {name}")
+        plan.append((alt, dst))
+
+    source = gx / destinations
+    if not source.exists():
+        source = mod / destinations
+    for variant in ("", "Light", "Dark"):
+        directory = source / variant if variant else source
+        for image in package_files(directory, (".bmp", ".tga", ".png")):
+            plan.append((image, target / destinations / variant / image.name))
+    if plan:
+        log(f"  Shared displays: {len(images)} textures, {len(plan)} files including destinations and fallbacks")
+    return plan
+
+
 # ---------------------------------------------------------------------------
 # Backup & Rollback Manager
 # ---------------------------------------------------------------------------
@@ -130,10 +214,10 @@ class BackupManager:
     def __init__(self, bus_dir: Path, dry_run: bool = False):
         self.bus_dir = bus_dir
         self.dry_run = dry_run
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self.backup_dir = bus_dir / f"_ddu_bcp_backup_{ts}"
         self.backed_up: Dict[str, str] = {}  # abs_target -> rel_backup
-        self.created: List[str] = []  # abs_target paths newly created
+        self.created: Set[str] = set()
 
     def record_before_write(self, target: Path) -> None:
         abs_str = str(target.resolve())
@@ -145,7 +229,7 @@ class BackupManager:
                 try:
                     rel = target.resolve().relative_to(self.bus_dir.resolve())
                 except ValueError:
-                    rel = Path("_external") / target.name
+                    rel = Path("_external") / str(len(self.backed_up)) / target.name
                 dst = self.backup_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(target, dst)
@@ -153,7 +237,7 @@ class BackupManager:
             else:
                 self.backed_up[abs_str] = "<dry-run>"
         else:
-            self.created.append(abs_str)
+            self.created.add(abs_str)
 
     def write_bytes(self, target: Path, data: bytes) -> None:
         self.record_before_write(target)
@@ -171,7 +255,11 @@ class BackupManager:
         dst.parent.mkdir(parents=True, exist_ok=True)
         ensure_writable(dst.parent)
         ensure_writable(dst)
-        shutil.copy2(src, dst)
+        if isinstance(src, zipfile.Path):
+            with src.open("rb") as source, dst.open("wb") as output:
+                shutil.copyfileobj(source, output)
+        else:
+            shutil.copy2(src, dst)
 
     def save_manifest(self) -> Optional[Path]:
         if self.dry_run or (not self.backed_up and not self.created):
@@ -181,7 +269,7 @@ class BackupManager:
             "bus_dir": str(self.bus_dir.resolve()),
             "timestamp": datetime.datetime.now().isoformat(),
             "backed_up": self.backed_up,
-            "created": self.created,
+            "created": sorted(self.created),
         }
         mp = self.backup_dir / "backup_manifest.json"
         mp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -194,19 +282,30 @@ def run_rollback(backup_dir: Path, log=print) -> int:
         log(f"[ERROR] No backup_manifest.json found in {backup_dir}")
         return 1
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    bus = Path(manifest["bus_dir"])
+    # Another installation can reuse these files without writing them again.
+    # Removing the first bus's files would then break the other bus.
+    keep_shared = any(p.parent.parent != bus for p in bus.parent.glob("*/Script/ddu_pos.osc"))
+    if keep_shared:
+        log("  Keeping shared display assets and fonts for another DDU installation.")
+
+    def preserve(path):
+        return keep_shared and (bus.parent / "GX7767Electronics" in path.parents
+                                or path.parent.name.lower() == "fonts")
+
     restored = 0
     removed = 0
     for abs_target, rel_bk in manifest.get("backed_up", {}).items():
         src = backup_dir / rel_bk
         dst = Path(abs_target)
-        if src.exists():
+        if src.exists() and not preserve(dst):
             ensure_writable(dst.parent)
             ensure_writable(dst)
             shutil.copy2(src, dst)
             restored += 1
     for abs_target in manifest.get("created", []):
         p = Path(abs_target)
-        if p.exists() and p.is_file():
+        if p.is_file() and not preserve(p):
             ensure_writable(p)
             p.unlink()
             removed += 1
@@ -656,9 +755,7 @@ def analyze_texture_collisions(
     skip_list = []
     auto_rename: Dict[str, str] = {}
 
-    for sp in sorted(mod_tex_dir.iterdir()):
-        if not sp.is_file():
-            continue
+    for sp in package_files(mod_tex_dir, TEXTURE_SUFFIXES):
         fn = sp.name
         low = fn.lower()
         existing = resolve_ci(bus_tex_dir, fn)
@@ -737,9 +834,9 @@ def patch_model_cfg(
 
     meshes_adapted = re.sub(r"(?im)^(\[useTextTexture\]\r?\n)(\d+)", renum_use_tt, meshes_section)
     if elec_var != "elec_real_main":
-        meshes_adapted = re.sub(r"(?im)^elec_real_main$", elec_var, meshes_adapted)
+        meshes_adapted = re.sub(r"(?im)^elec_real_main(?=\r?$)", elec_var, meshes_adapted)
     for orig_low, new_name in tex_renames.items():
-        meshes_adapted = re.sub(rf"(?im)^{re.escape(orig_low)}$", new_name, meshes_adapted)
+        meshes_adapted = re.sub(rf"(?im)^{re.escape(orig_low)}(?=\r?$)", new_name, meshes_adapted)
     meshes_adapted = meshes_adapted.replace("\r\n", "\n").replace("\n", nl).strip()
 
     # 1. Append new [texttexture*] entries right before the first [mesh]
@@ -916,7 +1013,7 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
     parser = argparse.ArgumentParser(
         description="Automated installer for DDU_BCP_Remake_V.1 into OMSI 2 / openOMSI vehicles."
     )
-    parser.add_argument("--mod", type=Path, help="Path to extracted DDU_BCP_Remake_V.1 folder")
+    parser.add_argument("--mod", type=Path, help="Path to the DDU_BCP_Remake_V.1 ZIP or extracted folder")
     parser.add_argument("--bus", type=Path, help="Path to target vehicle folder (e.g. .../Vehicles/Volvo_B9TL_Volgren_KMB)")
     parser.add_argument("--omsi", type=Path, default=None, help="Path to OMSI 2 / openOMSI root (auto-detected if omitted)")
     parser.add_argument("--bus-files", nargs="+", default=None, help="Specific .bus filenames to patch (default: auto-detect active)")
@@ -936,20 +1033,35 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
     if not args.mod or not args.bus:
         parser.error("--mod and --bus are required (unless using --rollback)")
 
-    mod_dir = args.mod.resolve()
+    backup = BackupManager(args.bus.resolve(), dry_run=args.dry_run)
+    try:
+        with open_package(args.mod.resolve()) as mod_dir:
+            return install(args, mod_dir, log, backup)
+    except (OSError, ValueError, zipfile.BadZipFile, zlib.error, KeyError, RuntimeError, AssertionError) as exc:
+        log(f"[ERROR] {exc}")
+        return 1
+    finally:
+        # Keep rollback available after a partial installation as well.
+        bk_path = backup.save_manifest()
+        if bk_path:
+            log(f"\nBackup saved to: {bk_path}")
+            if on_backup is not None:
+                on_backup(bk_path)
+            else:
+                log(f'To undo: python3 {Path(__file__).name} --rollback "{bk_path}"')
+
+
+def install(args, mod_dir, log, backup):
     bus_dir = args.bus.resolve()
     omsi_dir = args.omsi.resolve() if args.omsi else bus_dir.parent.parent
 
-    if not (mod_dir / "Vehicle/Model/bcpddu.txt").exists():
-        log(f"[ERROR] {mod_dir} does not look like a DDU_BCP_Remake_V.1 package.")
-        return 1
     if not bus_dir.is_dir():
         log(f"[ERROR] Target vehicle folder not found: {bus_dir}")
         return 1
 
     mode_tag = "[DRY-RUN] " if args.dry_run else ""
     log(f"{mode_tag}DDU/BCP Automated Installer")
-    log(f"  Mod : {mod_dir}")
+    log(f"  Mod : {args.mod.resolve()}")
     log(f"  Bus : {bus_dir}")
     log(f"  OMSI: {omsi_dir}")
 
@@ -1012,7 +1124,8 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
 
     if ref_old_ddu_o3d is None or ref_old_bcp_o3d is None:
         log("[ERROR] Could not automatically locate both old DDU and old BCP .o3d meshes in active model cfgs.")
-        log("        Manual 3D placement in Blender/O3D tools is required for buses without an existing DDU/BCP.")
+        log("        If upgrading an earlier installation, restore its backup first.")
+        log("        Buses without existing DDU/BCP screens need manual placement.")
         return 1
 
     # 3. Compute O3D rigid transforms
@@ -1056,23 +1169,34 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
     log(f"  Electrical var : {elec_var}")
     log(f"  Missing hoilun : {missing_hoilun if missing_hoilun else 'none (GPShoilun present)'}")
 
-    backup = BackupManager(bus_dir, dry_run=args.dry_run)
+    bcpddu_raw = read_text_cp1252(mod_dir / "Vehicle/Model/bcpddu.txt")
+    scripts = {fn: (mod_dir / "Vehicle/Script" / fn).read_bytes() for fn in
+               ("ddu_pos.osc", "ddu_pos_varlist.txt", "ddu_pos_stringvarlist.txt", "ddu_pos_constfile.txt")}
+    shared = shared_textures(mod_dir, bus_dir, bcpddu_raw,
+                             scripts["ddu_pos.osc"].decode("latin1"), log)
+    sounds = mod_dir / "Vehicle/sound_MB"
+    part1_raw = read_text_cp1252(sounds / "ddu for all bus part1.txt")
+    part2_raw = (sounds / "ddu for add bus part2 except b7rle.txt").read_text(encoding="utf-8", errors="replace")
+    meshes = {p.name.lower(): p for p in package_files(mod_o3d_dir, (".o3d",))}
+    used = {name.lower() for name in re.findall(
+        r"(?im)^\[mesh\]\r?\nNEWpaymentsystem[\\/]([^\\/\r\n]+\.o3d)", bcpddu_raw)}
+    if not used or not used.issubset(meshes):
+        raise ValueError(f"Check NEWpaymentsystem mesh references in bcpddu.txt. Missing: {sorted(used - meshes.keys())}")
+    log(f"  Payment meshes: {len(used)} referenced, {len(meshes) - len(used)} unused")
 
-    # 6. Copy textures, newddu, scripts, sounds, fonts, GX7767_DDUDestination
+    # 6. Copy local files, then shared display assets.
     for fn in safe_tex:
         backup.copy_file(mod_dir / "Vehicle/Texture" / fn, bus_dir / "Texture" / fn)
-    for orig_low, new_name in tex_renames.items():
-        sp = resolve_ci(mod_dir / "Vehicle/Texture", orig_low)
-        if sp:
-            backup.copy_file(sp, bus_dir / "Texture" / new_name)
+    if tex_renames:
+        for sp in package_files(mod_dir / "Vehicle/Texture", TEXTURE_SUFFIXES):
+            if sp.name.lower() in tex_renames:
+                backup.copy_file(sp, bus_dir / "Texture" / tex_renames[sp.name.lower()])
 
-    for sp in sorted((mod_dir / "Vehicle/Texture/newddu").iterdir()):
-        if sp.is_file():
-            backup.copy_file(sp, bus_dir / "Texture/newddu" / sp.name)
+    for sp in package_files(mod_dir / "Vehicle/Texture/newddu", TEXTURE_SUFFIXES):
+        backup.copy_file(sp, bus_dir / "Texture/newddu" / sp.name)
 
     # Scripts (patch ddu_pos.osc if any top-level texture was auto-renamed; patch varlist if hoilun missing)
-    for fn in ["ddu_pos.osc", "ddu_pos_varlist.txt", "ddu_pos_stringvarlist.txt", "ddu_pos_constfile.txt"]:
-        data = (mod_dir / "Vehicle/Script" / fn).read_bytes()
+    for fn, data in scripts.items():
         if fn == "ddu_pos.osc" and tex_renames:
             txt_osc = data.decode("cp1252", errors="replace")
             for orig_low, new_name in tex_renames.items():
@@ -1087,25 +1211,20 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
     # Sound WAVs -> into every unique sound folder used by active buses
     sound_dirs = {sp.parent for sp in sound_cfgs.values()}
     for sdir in sound_dirs:
-        for wp in sorted((mod_dir / "Vehicle/sound_MB").glob("*.wav")):
+        for wp in package_files(sounds, (".wav",)):
             backup.copy_file(wp, sdir / wp.name)
 
     # Fonts -> OMSI/Fonts
     omsi_fonts = omsi_dir / "Fonts"
-    if omsi_fonts.exists():
-        for fp in sorted((mod_dir / "Fonts").iterdir()):
-            if fp.is_file():
-                tp = resolve_ci(omsi_fonts, fp.name)
-                if tp is None or tp.read_bytes() != fp.read_bytes():
-                    backup.copy_file(fp, omsi_fonts / fp.name)
+    for fp in package_files(mod_dir / "Fonts", (".oft", ".bmp")):
+        tp = resolve_ci(omsi_fonts, fp.name) or omsi_fonts / fp.name
+        if not tp.exists() or tp.read_bytes() != fp.read_bytes():
+            backup.copy_file(fp, tp)
+    for source, target in shared:
+        if not target.exists() or target.read_bytes() != source.read_bytes():
+            backup.copy_file(source, target)
 
-    # GX7767_DDUDestination -> OMSI/Vehicles/GX7767Electronics/GX7767_DDUDestination
-    dest_src = mod_dir / "GX7767_DDUDestination"
-    dest_dst = omsi_dir / "Vehicles/GX7767Electronics/GX7767_DDUDestination"
-    if dest_src.is_dir() and not args.dry_run:
-        shutil.copytree(dest_src, dest_dst, dirs_exist_ok=True)
-
-    # 7. Transform all 51 O3D meshes & extract compound mounts
+    # 7. Transform the meshes referenced by bcpddu.txt and extract compound mounts.
     dst_o3d_dir = bus_dir / "Model/NEWpaymentsystem"
     screen_emissive_targets = {
         "ddun.o3d": "dduk_mon.tga",
@@ -1113,8 +1232,8 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
         "ddun_dir_zh0.o3d": None,
         "ddun_dir_zh1.o3d": None,
     }
-    for sp in sorted(mod_o3d_dir.glob("*.o3d")):
-        low = sp.name.lower()
+    for low in sorted(used):
+        sp = meshes[low]
         is_bcp = low.startswith("bcp") or low == "ddun_login.o3d"
         R, sc, t = (R_bcp, sc_bcp, t_bcp) if is_bcp else (R_ddu, sc_ddu, t_ddu)
         em_rgb = None
@@ -1159,7 +1278,6 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
             log(f"  {mode_tag}Patched engine interlock: {ep}")
 
     # 9. Patch model_*.cfg
-    bcpddu_raw = read_text_cp1252(mod_dir / "Vehicle/Model/bcpddu.txt")
     for mp in model_cfgs.values():
         old_ddu, old_bcp, old_btns = model_detections[str(mp)]
         before_tt, after_tt = patch_model_cfg(
@@ -1168,19 +1286,9 @@ def main(argv=None, *, log=print, on_backup=None) -> int:
         log(f"  {mode_tag}Patched {mp.name}: TTs {before_tt} -> {after_tt}")
 
     # 10. Patch Sound_*.cfg
-    part1_raw = read_text_cp1252(mod_dir / "Vehicle/sound_MB/ddu for all bus part1.txt")
-    part2_raw = (mod_dir / "Vehicle/sound_MB/ddu for add bus part2 except b7rle.txt").read_text(encoding="utf-8", errors="replace")
     for sp in sound_cfgs.values():
         patch_sound_cfg(sp, part1_raw, part2_raw, ddu_3d, bcp_3d, args.b7rle, backup)
         log(f"  {mode_tag}Patched {sp.name}")
-
-    bk_path = backup.save_manifest()
-    if bk_path:
-        log(f"\nBackup saved to: {bk_path}")
-        if on_backup is not None:
-            on_backup(bk_path)
-        else:
-            log(f"To undo: python3 {Path(__file__).name} --rollback \"{bk_path}\"")
 
     # 11. Run static validation (on real runs)
     if not args.dry_run:

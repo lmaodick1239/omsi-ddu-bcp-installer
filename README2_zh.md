@@ -20,10 +20,10 @@
 3. **O3D 剛體變換擬合**：直接從螢幕四個 UV 頂點計算 DDU 群組（43 個模型）及 BCP 群組（8 個模型：`bcp_*` + `ddun_login.o3d`）嘅精確 3D 剛體變換 $(R, t)$。
 4. **貼圖衝突分析**：逐一比對 `Vehicle/Texture/` 頂層貼圖，按位元組內容與所有活躍 `model_*.cfg` 嘅跨模型引用情況，自動分類為 `safe_copy`、`skip` 或 `auto_rename`。
 5. **腳本與變數自動適配**：掃描所有已註冊嘅 `[varnamelist]`，自動偵測電力變數（`elec_real_main` vs `elec_busbar_main`）及缺失嘅 `hoilun_*`／`NewKailun_*` 變數。
-6. **資源部署**：複製貼圖、`Texture/newddu/*`、`Script/ddu_pos*`、聲效 WAV、`Fonts/*` 及 `GX7767_DDUDestination/`，並自動修復由 NTFS／Windows 解壓造成嘅唯讀權限（`chmod +w`）。
+6. **資源部署**：複製貼圖、`Texture/newddu/*`、`Script/ddu_pos*`、聲效 WAV、`Fonts/*` 及巴士資料夾旁邊嘅 `GX7767Electronics/{GX7767_bcpddu,GX7767_DDUDestination}` 共用貼圖，並自動修復由 NTFS／Windows 解壓造成嘅唯讀權限（`chmod +w`）。
 7. **二進位 O3D 變換與複合支架抽取**：直接於二進位層級變換 51 個 `NEWpaymentsystem/*.o3d`、重寫已改名嘅材質名稱、按需寫入自發光（Emissive RGB），並從複合舊模型自動抽出非 DDU／BCP 嘅支架／扶手成為 `*_mount.o3d`。
 8. **設定檔修補**：更新 `.bus`、主腳本 `.osc`（`{init}`／`{frame}`）、可選嘅 `engine_B9TL.osc`、`model_*.cfg` 及 `Sound_*.cfg`，全程保留 CP1252 編碼與原始換行格式（CRLF／LF）。
-9. **備份清單與一鍵還原**：所有被覆寫及新建嘅檔案均記錄於 `_ddu_bcp_backup_<timestamp>/backup_manifest.json`，確保 `--rollback` 可 100% 精準還原。
+9. **備份清單與一鍵還原**：所有被覆寫及新建嘅檔案均記錄於 `_ddu_bcp_backup_<timestamp>/backup_manifest.json`，同名嘅淺色同深色貼圖會分開備份。如果同一層嘅其他巴士有 `Script/ddu_pos.osc`，還原時會保留共用貼圖同字型。
 10. **安裝後靜態驗證**：自動驗證所有 `.bus` 註冊路徑、`NEWpaymentsystem\*.o3d`、21 個 `[useTextTexture]` 對應、所有 `[matl_freetex]` 字串變數宣告、貼圖存在性及聲效觸發器數量。
 
 ---
@@ -100,12 +100,12 @@ python3 install_ddu_bcp.py [選項]
 
 | 參數 | 說明 |
 |---|---|
-| `--mod <路徑>` | 已解壓嘅 `DDU_BCP_Remake_V.1` 資料夾路徑（使用 `--rollback` 以外必填）。 |
+| `--mod <路徑>` | `DDU_BCP_Remake_V.1` ZIP 或已解壓資料夾路徑（使用 `--rollback` 以外必填）。 |
 | `--bus <路徑>` | 目標車輛資料夾路徑（位於 `Vehicles/` 下；`--rollback` 以外必填）。 |
 | `--omsi <路徑>` | OMSI 2／openOMSI 根目錄（預設自動推算為 `<bus>/../..`）。 |
 | `--bus-files <檔名...>` | 手動指定要修改嘅 `.bus` 檔案（覆蓋自動偵測）。 |
 | `--dry-run` | 預覽模式：完整分析並輸出計畫變更，但不修改任何檔案。 |
-| `--rollback <備份資料夾>` | 依 `backup_manifest.json` 還原所有被修改檔案並刪除所有新建檔案。 |
+| `--rollback <備份資料夾>` | 依 `backup_manifest.json` 還原有記錄嘅檔案，保留其他 DDU 安裝需要嘅共用檔案。 |
 | `--b7rle` | 目標車輛為 Volvo B7RLE（略過聲效 `part2`）。 |
 | `--allow-scale` | 當舊螢幕尺寸與 B7RLE 不同時，允許等比縮放對齊。 |
 | `--no-keep-mounts` | 停用複合舊模型支架自動抽取。 |

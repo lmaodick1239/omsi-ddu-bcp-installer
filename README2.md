@@ -20,10 +20,10 @@
 3. **O3D Rigid Transform Fitting**: Computes exact 3D rigid transforms $(R, t)$ for the DDU group (43 meshes) and BCP group (8 meshes: `bcp_*` + `ddun_login.o3d`) directly from the 4 UV screen corners.
 4. **Texture Collision Audit**: Classifies every top-level texture in `Vehicle/Texture/` as `safe_copy`, `skip`, or `auto_rename` based on byte equality and cross-mesh usage across all active `model_*.cfg` files.
 5. **Script & Variable Auto-Adaptation**: Inspects all registered `[varnamelist]` files to detect `elec_real_main` vs `elec_busbar_main` and missing `hoilun_*` / `NewKailun_*` variables.
-6. **Asset Deployment**: Copies textures, `Texture/newddu/*`, `Script/ddu_pos*`, `Sound*/` WAVs, `Fonts/*`, and `GX7767_DDUDestination/` with automatic `chmod +w` handling for read-only NTFS-extracted assets.
+6. **Asset Deployment**: Copies textures, `Texture/newddu/*`, `Script/ddu_pos*`, `Sound*/` WAVs, `Fonts/*`, and shared `GX7767Electronics/{GX7767_bcpddu,GX7767_DDUDestination}` images next to the bus folder with automatic `chmod +w` handling for read-only NTFS-extracted assets.
 7. **Binary O3D Transformation & Compound Mount Extraction**: Transforms all 51 `NEWpaymentsystem/*.o3d` meshes in binary form, rewrites renamed material strings, optionally updates emissive RGB floats, and extracts non-DDU/BCP mount geometry from compound old O3Ds into `*_mount.o3d`.
 8. **Configuration Patching**: Updates `.bus`, main `.osc` (`{init}`/`{frame}`), optional `engine_B9TL.osc`, `model_*.cfg`, and `Sound_*.cfg` while preserving CP1252 encoding and CRLF/LF line endings.
-9. **Backup Manifest & Rollback**: Records every overwritten file and newly created path in `_ddu_bcp_backup_<timestamp>/backup_manifest.json` for deterministic rollback.
+9. **Backup Manifest & Rollback**: Records every overwritten file and newly created path in `_ddu_bcp_backup_<timestamp>/backup_manifest.json` for rollback. Same-named light and dark images have separate backups. If another vehicle under the same parent has `Script/ddu_pos.osc`, rollback preserves shared images and fonts.
 10. **Post-Install Static Validation**: Verifies every registered `.bus` entry, `NEWpaymentsystem\*.o3d` path, all 21 `[useTextTexture]` bindings, all `[matl_freetex]` stringvar declarations, all referenced textures, and all required sound triggers.
 
 ---
@@ -92,6 +92,10 @@ For each top-level file in `Vehicle/Texture/`:
 
 ---
 
+## Package layouts
+
+Pass the ZIP directly or extract it first. The installer locates `Vehicle/Model/bcpddu.txt`, checks ZIP integrity for installation files and transforms only meshes listed in the snippet. Shared textures are installed beside the bus because the model and script use relative paths. The OMSI root selects the Fonts directory. Legacy `Vehicle/Texture/newddu` and top-level `GX7767_DDUDestination` remain supported. Authoring files and optional images in `resources/` are excluded.
+
 ## 6. CLI Reference
 
 ```text
@@ -100,12 +104,12 @@ python3 install_ddu_bcp.py [OPTIONS]
 
 | Flag | Description |
 |---|---|
-| `--mod <PATH>` | Path to extracted `DDU_BCP_Remake_V.1` directory (required unless `--rollback`). |
+| `--mod <PATH>` | Path to a `DDU_BCP_Remake_V.1` ZIP or extracted directory (required unless `--rollback`). |
 | `--bus <PATH>` | Path to target vehicle folder inside `Vehicles/` (required unless `--rollback`). |
 | `--omsi <PATH>` | Path to OMSI 2 / openOMSI root directory (default: `<bus>/../..`). |
 | `--bus-files <FILE...>` | Explicit `.bus` filenames to patch (overrides auto-discovery). |
 | `--dry-run` | Run full analysis and print planned changes without modifying any files. |
-| `--rollback <BACKUP_DIR>` | Restore all backed-up files and delete all newly created files from a manifest. |
+| `--rollback <BACKUP_DIR>` | Undo tracked changes, keeping shared assets when another DDU installation is detected. |
 | `--b7rle` | Target is Volvo B7RLE (skips `part2` sound block). |
 | `--allow-scale` | Apply uniform scale when old DDU/BCP screen dimensions differ from B7RLE. |
 | `--no-keep-mounts` | Disable automatic compound-mesh mount extraction. |

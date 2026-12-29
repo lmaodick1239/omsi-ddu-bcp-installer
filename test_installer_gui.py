@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import messagebox
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from install_ddu_bcp import PACK_TT_NAMES, serialize_o3d
 
@@ -133,6 +134,79 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("[DRY-RUN COMPLETE]", self.wait_for_result())
         self.app.bus.set("")
         self.assertFalse(self.app.variants)
+
+    def make_zip(self, prefix=""):
+        archive = self.mod.with_suffix(".zip")
+        with ZipFile(archive, "w") as z:
+            for path in self.mod.rglob("*"):
+                if path.is_file():
+                    z.write(path, prefix + path.relative_to(self.mod).as_posix())
+            z.writestr(prefix + "resources/extra.bmp", b"unused")
+        self.app.mod.set(str(archive))
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_shared_zip_and_rollback(self, confirm):
+        gx = Path("GX7767Electronics")
+        screens = gx / "GX7767_bcpddu"
+        (self.mod / screens).mkdir(parents=True)
+        (self.mod / screens / "menu_en.tga").write_bytes(b"English")
+        (self.mod / "Vehicle/Script/ddu_pos.osc").write_bytes(
+            br'"..\..\GX7767Electronics\GX7767_bcpddu\menu.tga"')
+        (self.mod / "Vehicle/Model/NEWpaymentsystem/pos.o3d").write_bytes(b"not referenced")
+        (self.mod / "Fonts").mkdir()
+        (self.mod / "Fonts/display.oft").write_bytes(b"font")
+        paths = [gx / "GX7767_DDUDestination" / side / "route.bmp" for side in ("Light", "Dark")]
+        for rel in paths:
+            for base, data in ((self.mod, b"new"), (self.bus.parent, rel.parent.name.encode())):
+                (base / rel.parent).mkdir(parents=True)
+                (base / rel).write_bytes(data)
+        self.make_zip("wrapper/")
+        self.app.preview()
+        self.assertIn("[DRY-RUN COMPLETE]", self.wait_for_result())
+        self.assertFalse((self.bus.parent / screens).exists())
+        self.app.preview(install=True)
+        self.assertIn("[VALIDATION PASSED]", self.wait_for_result())
+        self.assertEqual((self.bus.parent / screens / "menu.tga").read_bytes(), b"English")
+        self.assertFalse((self.bus / "Model/NEWpaymentsystem/pos.o3d").exists())
+        self.assertTrue((self.bus.parent.parent / "Fonts/display.oft").exists())
+        for rel in paths:
+            self.assertEqual((self.bus.parent / rel).read_bytes(), b"new")
+        self.app.switch(True)
+        self.app.rollback()
+        self.assertIn("[ROLLBACK]", self.wait_for_result())
+        for rel in paths:
+            self.assertEqual((self.bus.parent / rel).read_bytes(), rel.parent.name.encode())
+        self.assertFalse((self.bus.parent / screens / "menu.tga").exists())
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_legacy_zip_and_other_bus(self, confirm):
+        legacy = Path("GX7767_DDUDestination/Light/route.bmp")
+        (self.mod / legacy.parent).mkdir(parents=True)
+        (self.mod / legacy).write_bytes(b"shared")
+        (self.mod / "Vehicle/Texture/newddu/boot.tga").write_bytes(b"screen")
+        self.make_zip()
+        self.app.preview(install=True)
+        self.assertIn("[VALIDATION PASSED]", self.wait_for_result())
+        self.assertEqual((self.bus / "Texture/newddu/boot.tga").read_bytes(), b"screen")
+        sibling = self.bus.parent / "Another/Script"
+        sibling.mkdir(parents=True)
+        (sibling / "ddu_pos.osc").touch()
+        self.app.switch(True)
+        self.app.rollback()
+        self.assertIn("Keeping shared", self.wait_for_result())
+        self.assertEqual((self.bus.parent / "GX7767Electronics" / legacy).read_bytes(), b"shared")
+        self.assertFalse((self.bus / "Texture/newddu/boot.tga").exists())
+
+    @patch.object(messagebox, "askyesno")
+    def test_missing_shared_texture_blocks_install(self, confirm):
+        (self.mod / "Vehicle/Script/ddu_pos.osc").write_bytes(
+            br'"..\..\GX7767Electronics\GX7767_bcpddu\missing.tga"')
+        self.make_zip()
+        before = self.files()
+        self.app.preview(install=True)
+        self.assertIn("Missing shared display texture", self.wait_for_result())
+        self.assertEqual(before, self.files())
+        confirm.assert_not_called()
 
 
 if __name__ == "__main__":

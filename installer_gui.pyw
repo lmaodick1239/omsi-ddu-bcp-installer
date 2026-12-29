@@ -55,9 +55,12 @@ def load_backup(path):
             raise ValueError(source)
     for target in [*originals, *created]:
         dest = Path(target)
-        # The installer can also record fonts in a custom OMSI root.
-        if not dest.is_absolute() or (bus not in dest.resolve().parents
-                                     and dest.parent.name.lower() != "fonts"):
+        resolved = dest.resolve()
+        shared = bus.parent / "GX7767Electronics"
+        is_image = resolved.suffix.lower() in (".bmp", ".tga", ".png") and any(
+            shared / name in resolved.parents for name in ("GX7767_bcpddu", "GX7767_DDUDestination"))
+        is_font = resolved.parent.name.lower() == "fonts" and resolved.suffix.lower() in (".bmp", ".oft")
+        if not dest.is_absolute() or not (bus in resolved.parents or is_image or is_font):
             raise ValueError(dest)
     return bus, len(originals), len(created)
 
@@ -178,8 +181,8 @@ class Installer(tk.Tk):
                 "files added by that installation.",
                 "請選擇可信的備份。還原會覆寫已變更的檔案，並刪除該次安裝新增的檔案。")).pack(anchor="w")
         else:
-            self.path_field(form, t("Mod folder", "模組資料夾"), self.mod,
-                            t("Select the extracted DDU_BCP_Remake_V.1 folder", "選擇已解壓的 DDU_BCP_Remake_V.1 資料夾"))
+            self.path_field(form, t("Mod package", "模組套件"), self.mod,
+                            t("Select the DDU_BCP_Remake_V.1 ZIP or folder", "選擇 DDU_BCP_Remake_V.1 ZIP 或資料夾"))
             self.path_field(form, t("Bus folder", "巴士資料夾"), self.bus,
                             t("Select a bus inside OMSI 2 › Vehicles", "選擇 OMSI 2 › Vehicles 內的巴士資料夾"))
             self.settings = self.button(form, "", self.advanced, "settings", "Link.TButton")
@@ -276,10 +279,15 @@ class Installer(tk.Tk):
             else:
                 placeholder.place(x=0, rely=.5, anchor="w")
 
-        def browse():
+        def browse(archive=False):
             initial = variable.get() or (self.bus.get() if variable == self.backup else "")
-            path = filedialog.askdirectory(parent=parent.winfo_toplevel(), title=title,
-                                           initialdir=initial or None, mustexist=True)
+            if initial and Path(initial).is_file():
+                initial = str(Path(initial).parent)
+            options = dict(parent=parent.winfo_toplevel(), title=title, initialdir=initial or None)
+            if archive:
+                path = filedialog.askopenfilename(**options, filetypes=[("ZIP", "*.zip")])
+            else:
+                path = filedialog.askdirectory(**options, mustexist=True)
             if path:
                 variable.set(os.path.normpath(path))
                 focus(False)
@@ -288,8 +296,13 @@ class Installer(tk.Tk):
         entry.bind("<FocusIn>", lambda _: focus(True))
         entry.bind("<FocusOut>", lambda _: focus(False))
         focus(False)
-        btn = self.button(row, self.t("Browse…", "瀏覽…"), browse, width=9)
+        label = self.t("Folder…", "資料夾…") if variable == self.mod else self.t("Browse…", "瀏覽…")
+        btn = self.button(row, label, browse, width=9)
         btn.pack(side="right", ipady=1)
+        if variable == self.mod:
+            zip_btn = self.button(row, "ZIP…", lambda: browse(True))
+            zip_btn.pack(side="right", ipady=1, padx=(0, 8))
+            self.controls.append(zip_btn)
         if parent.winfo_toplevel() == self:
             self.controls.extend((entry, btn))
 
@@ -406,13 +419,14 @@ class Installer(tk.Tk):
 
     def install_args(self):
         t = self.t
-        if not self.mod.get().strip() or not (folder(self.mod.get()) / "Vehicle/Model/bcpddu.txt").is_file():
-            raise ValueError(t("Choose the extracted mod folder containing Vehicle/Model/bcpddu.txt.",
-                               "請選擇含有 Vehicle/Model/bcpddu.txt 的已解壓模組資料夾。"))
+        mod = folder(self.mod.get())
+        if not self.mod.get().strip() or not (mod.is_dir() or (mod.is_file() and mod.suffix.lower() == ".zip")):
+            raise ValueError(t("Choose the DDU_BCP_Remake_V.1 ZIP or extracted folder.",
+                               "請選擇 DDU_BCP_Remake_V.1 ZIP 或已解壓的資料夾。"))
         bus = folder(self.bus.get())
         if not self.bus.get().strip() or not bus.is_dir() or not any(bus.glob("*.bus")):
             raise ValueError(t("Choose a vehicle folder containing .bus files.", "請選擇含有 .bus 檔案的巴士資料夾。"))
-        args = ["--mod", str(folder(self.mod.get())), "--bus", str(bus)]
+        args = ["--mod", str(mod), "--bus", str(bus)]
         if self.variants:
             args.extend(["--bus-files", *self.variants])
         for flag, value in self.options.items():
