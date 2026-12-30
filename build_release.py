@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
 NAME = "OMSI-DDU-BCP-Installer"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 
 
 def build():

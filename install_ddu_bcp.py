@@ -123,8 +123,44 @@ def resolve_ci(root: Path, rel_path: str) -> Optional[Path]:
     return cur
 
 
+def decode_omsi_bytes(data: bytes, default_encoding: str = "cp1252") -> Tuple[str, str]:
+    """Decode OMSI text bytes, supporting UTF-16 BE/LE (with or without BOM), UTF-8 BOM, and CP1252."""
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", errors="replace"), "utf-16-be-bom"
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", errors="replace"), "utf-16-le-bom"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", errors="replace"), "utf-8-sig"
+    if len(data) >= 2 and len(data) % 2 == 0 and b"\x00" in data[:4096]:
+        sample = data[:4096]
+        even_nulls = sample[0::2].count(0)
+        odd_nulls = sample[1::2].count(0)
+        if even_nulls > odd_nulls * 4 and even_nulls > 0:
+            return data.decode("utf-16-be", errors="replace"), "utf-16-be"
+        if odd_nulls > even_nulls * 4 and odd_nulls > 0:
+            return data.decode("utf-16-le", errors="replace"), "utf-16-le"
+    return data.decode(default_encoding, errors="replace"), default_encoding
+
+
+def encode_omsi_text(text: str, encoding: str) -> bytes:
+    """Encode OMSI text back using the encoding tag returned by decode_omsi_bytes()."""
+    if encoding == "utf-16-be-bom":
+        return b"\xfe\xff" + text.encode("utf-16-be")
+    if encoding == "utf-16-le-bom":
+        return b"\xff\xfe" + text.encode("utf-16-le")
+    if encoding == "utf-8-sig":
+        return b"\xef\xbb\xbf" + text.encode("utf-8")
+    if encoding in ("utf-16-be", "utf-16-le", "utf-8"):
+        return text.encode(encoding)
+    return text.encode(encoding, errors="replace")
+
+
+def read_omsi_text(path: Path, default_encoding: str = "cp1252") -> Tuple[str, str]:
+    return decode_omsi_bytes(path.read_bytes(), default_encoding=default_encoding)
+
+
 def read_text_cp1252(path: Path) -> str:
-    return path.read_bytes().decode("cp1252", errors="replace")
+    return read_omsi_text(path)[0]
 
 
 @contextmanager
@@ -568,7 +604,7 @@ def discover_active_bus_files(bus_dir: Path, explicit: Optional[List[str]] = Non
 
 
 def patch_bus_registration(bus_path: Path, backup: BackupManager) -> List[str]:
-    raw = read_text_cp1252(bus_path)
+    raw, enc = read_omsi_text(bus_path)
     nl = "\r\n" if "\r\n" in raw else "\n"
     lines = raw.splitlines()
     changes = []
@@ -618,12 +654,12 @@ def patch_bus_registration(bus_path: Path, backup: BackupManager) -> List[str]:
             i += 1
 
     if changes:
-        backup.write_bytes(bus_path, (nl.join(out) + nl).encode("cp1252"))
+        backup.write_bytes(bus_path, encode_omsi_text(nl.join(out) + nl, enc))
     return changes
 
 
 def patch_main_script(main_path: Path, backup: BackupManager) -> List[str]:
-    raw = read_text_cp1252(main_path)
+    raw, enc = read_omsi_text(main_path)
     nl = "\r\n" if "\r\n" in raw else "\n"
     changes = []
 
@@ -648,7 +684,7 @@ def patch_main_script(main_path: Path, backup: BackupManager) -> List[str]:
     updated = ensure_call(raw, "init", "ddu_init")
     updated = ensure_call(updated, "frame", "ddu_frame", legacy_names=("DDU", "ddu"))
     if changes:
-        backup.write_bytes(main_path, updated.encode("cp1252"))
+        backup.write_bytes(main_path, encode_omsi_text(updated, enc))
     return changes
 
 
@@ -661,15 +697,16 @@ def patch_engine_interlock(bus_dir: Path, active_buses: List[dict], backup: Back
                 p = resolve_ci(bus_dir, sc)
                 if p and str(p) not in seen:
                     seen.add(str(p))
-                    raw = p.read_bytes()
-                    if b"ddu_login" in raw:
+                    raw, enc = read_omsi_text(p)
+                    if "ddu_login" in raw:
                         continue
-                    t1 = b"\t\t(L.L.engine_on) ! (L.L.pmon_msg_cantentergear) 0 = (L.L.elec_real_main_sw) && (L.L.elec_busbar_main) && &&\r\n"
-                    t2 = b"\t\t\t\t(L.L.pmon_msg_cantentergear) 0 = (L.L.elec_real_main_sw) && (L.L.elec_busbar_main) &&\r\n"
+                    nl = "\r\n" if "\r\n" in raw else "\n"
+                    t1 = f"\t\t(L.L.engine_on) ! (L.L.pmon_msg_cantentergear) 0 = (L.L.elec_real_main_sw) && (L.L.elec_busbar_main) && &&{nl}"
+                    t2 = f"\t\t\t\t(L.L.pmon_msg_cantentergear) 0 = (L.L.elec_real_main_sw) && (L.L.elec_busbar_main) &&{nl}"
                     if t1 in raw and t2 in raw:
-                        new_raw = raw.replace(t1, t1 + b"\t\t(L.L.ddu_login) 1 = &&\r\n", 1)
-                        new_raw = new_raw.replace(t2, t2 + b"\t\t\t\t(L.L.ddu_login) 1 = &&\r\n", 1)
-                        backup.write_bytes(p, new_raw)
+                        new_raw = raw.replace(t1, t1 + f"\t\t(L.L.ddu_login) 1 = &&{nl}", 1)
+                        new_raw = new_raw.replace(t2, t2 + f"\t\t\t\t(L.L.ddu_login) 1 = &&{nl}", 1)
+                        backup.write_bytes(p, encode_omsi_text(new_raw, enc))
                         patched.append(str(p.relative_to(bus_dir)))
     return patched
 
@@ -803,7 +840,7 @@ def patch_model_cfg(
     tex_renames: Dict[str, str],
     backup: BackupManager,
 ) -> Tuple[int, int]:
-    txt = read_text_cp1252(cfg_path)
+    txt, enc = read_omsi_text(cfg_path)
     nl = "\r\n" if "\r\n" in txt else "\n"
 
     # Remove any prior NEWpaymentsystem install if re-running
@@ -887,7 +924,7 @@ def patch_model_cfg(
         new_blocks.append(nl + meshes_adapted + nl + nl)
 
     final_txt = header + "".join(new_blocks)
-    backup.write_bytes(cfg_path, final_txt.encode("cp1252"))
+    backup.write_bytes(cfg_path, encode_omsi_text(final_txt, enc))
     return len(existing_tts), next_idx
 
 
@@ -904,7 +941,7 @@ def patch_sound_cfg(
     is_b7rle: bool,
     backup: BackupManager,
 ) -> None:
-    txt = read_text_cp1252(snd_path)
+    txt, enc = read_omsi_text(snd_path)
     nl = "\r\n" if "\r\n" in txt else "\n"
 
     # Strip old [sound] blocks that trigger ev_Stamper, ddu_doot1..4, bcp_tap_*, bcp_vol_test, or conditionSingle ddu_stby
@@ -950,7 +987,7 @@ def patch_sound_cfg(
     if not is_b7rle:
         addition += f"{nl}{p2}{nl}"
 
-    backup.write_bytes(snd_path, (cleaned + addition).encode("cp1252"))
+    backup.write_bytes(snd_path, encode_omsi_text(cleaned + addition, enc))
 
 
 # ---------------------------------------------------------------------------
@@ -1186,10 +1223,10 @@ def install(args, mod_dir, log, backup):
     scripts = {fn: (mod_dir / "Vehicle/Script" / fn).read_bytes() for fn in
                ("ddu_pos.osc", "ddu_pos_varlist.txt", "ddu_pos_stringvarlist.txt", "ddu_pos_constfile.txt")}
     shared = shared_textures(mod_dir, bus_dir, bcpddu_raw,
-                             scripts["ddu_pos.osc"].decode("latin1"), log)
+                             decode_omsi_bytes(scripts["ddu_pos.osc"], default_encoding="latin1")[0], log)
     sounds = mod_dir / "Vehicle/sound_MB"
     part1_raw = read_text_cp1252(sounds / "ddu for all bus part1.txt")
-    part2_raw = (sounds / "ddu for add bus part2 except b7rle.txt").read_text(encoding="utf-8", errors="replace")
+    part2_raw = read_omsi_text(sounds / "ddu for add bus part2 except b7rle.txt", default_encoding="utf-8")[0]
     meshes = {p.name.lower(): p for p in package_files(mod_o3d_dir, (".o3d",))}
     used = {name.lower() for name in re.findall(
         r"(?im)^\[mesh\]\r?\nNEWpaymentsystem[\\/]([^\\/\r\n]+\.o3d)", bcpddu_raw)}
@@ -1211,14 +1248,14 @@ def install(args, mod_dir, log, backup):
     # Scripts (patch ddu_pos.osc if any top-level texture was auto-renamed; patch varlist if hoilun missing)
     for fn, data in scripts.items():
         if fn == "ddu_pos.osc" and tex_renames:
-            txt_osc = data.decode("cp1252", errors="replace")
+            txt_osc, enc = decode_omsi_bytes(data)
             for orig_low, new_name in tex_renames.items():
                 txt_osc = re.sub(rf"(?i)(?<=\\){re.escape(orig_low)}", new_name, txt_osc)
-            data = txt_osc.encode("cp1252")
+            data = encode_omsi_text(txt_osc, enc)
         if fn == "ddu_pos_varlist.txt" and missing_hoilun:
-            txt_vl = data.decode("cp1252", errors="replace").rstrip()
-            txt_vl += "\r\n" + "\r\n".join(missing_hoilun) + "\r\n"
-            data = txt_vl.encode("cp1252")
+            txt_vl, enc = decode_omsi_bytes(data)
+            txt_vl = txt_vl.rstrip() + "\r\n" + "\r\n".join(missing_hoilun) + "\r\n"
+            data = encode_omsi_text(txt_vl, enc)
         backup.write_bytes(bus_dir / "Script" / fn, data)
 
     # Sound WAVs -> into every unique sound folder used by active buses

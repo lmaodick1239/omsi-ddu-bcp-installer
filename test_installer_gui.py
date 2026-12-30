@@ -10,7 +10,14 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from install_ddu_bcp import PACK_TT_NAMES, detect_old_ddu_bcp_in_model, parse_texttextures, serialize_o3d
+from install_ddu_bcp import (
+    PACK_TT_NAMES,
+    decode_omsi_bytes,
+    detect_old_ddu_bcp_in_model,
+    encode_omsi_text,
+    parse_texttextures,
+    serialize_o3d,
+)
 
 GUI = runpy.run_path(str(Path(__file__).with_name("installer_gui.pyw")))
 
@@ -222,6 +229,50 @@ class InstallerTest(unittest.TestCase):
         old_ddu, old_bcp, _ = detect_old_ddu_bcp_in_model(cfg, parse_texttextures(cfg))
         self.assertEqual(old_ddu, "dash_ddu.o3d")
         self.assertEqual(old_bcp, "dash_bcp.o3d")
+
+    @patch.object(messagebox, "askyesno", return_value=True)
+    def test_utf16_be_configs_install_and_preserve_encoding(self, confirm):
+        # UTF-16 BE with BOM (including CJK comment) for .bus, model cfg, sound cfg; BOM-less UTF-16 BE for main.osc
+        bus_txt = (
+            "九巴測試\r\n[model]\r\nModel/bus.cfg\r\n[sound]\r\nSound/bus.cfg\r\n"
+            "[script]\r\n1\r\nScript/main.osc\r\n"
+            "[varnamelist]\r\n0\r\n[stringvarnamelist]\r\n0\r\n[constfile]\r\n0\r\n"
+        )
+        model_txt = (
+            "### 九巴模型 ###\r\n"
+            "[mesh]\r\nddu.o3d\r\n[matl]\r\nddu_mon.tga\r\n"
+            "[mesh]\r\nbcp.o3d\r\n[matl]\r\nddu_mon.tga\r\n"
+        )
+        sound_txt = "### 聲音 ###\r\n"
+        main_txt = "{init}\r\n{end}\r\n{frame}\r\n{end}\r\n"
+
+        (self.bus / "Test bus.bus").write_bytes(b"\xfe\xff" + bus_txt.encode("utf-16-be"))
+        (self.bus / "Model/bus.cfg").write_bytes(b"\xfe\xff" + model_txt.encode("utf-16-be"))
+        (self.bus / "Sound/bus.cfg").write_bytes(b"\xfe\xff" + sound_txt.encode("utf-16-be"))
+        (self.bus / "Script/main.osc").write_bytes(main_txt.encode("utf-16-be"))
+
+        self.app.preview(install=True)
+        self.assertIn("[VALIDATION PASSED]", self.wait_for_result())
+
+        # Verify BOM and UTF-16 BE encoding (plus CJK comments) are preserved on patched files
+        for rel, marker in (
+            ("Test bus.bus", "九巴測試"),
+            ("Model/bus.cfg", "九巴模型"),
+            ("Sound/bus.cfg", "聲音"),
+        ):
+            raw = (self.bus / rel).read_bytes()
+            self.assertTrue(raw.startswith(b"\xfe\xff"), f"{rel} lost UTF-16 BE BOM")
+            decoded, enc = decode_omsi_bytes(raw)
+            self.assertEqual(enc, "utf-16-be-bom")
+            self.assertIn(marker, decoded)
+
+        main_raw = (self.bus / "Script/main.osc").read_bytes()
+        self.assertFalse(main_raw.startswith(b"\xfe\xff"))
+        main_dec, main_enc = decode_omsi_bytes(main_raw)
+        self.assertEqual(main_enc, "utf-16-be")
+        self.assertIn("(M.L.ddu_init)", main_dec)
+        self.assertIn("(M.L.ddu_frame)", main_dec)
+        self.assertEqual(encode_omsi_text("abc", "utf-16-be-bom"), b"\xfe\xff\x00a\x00b\x00c")
 
 
 if __name__ == "__main__":
